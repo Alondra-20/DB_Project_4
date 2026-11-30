@@ -81,11 +81,12 @@ HashJoin::HashJoin(Operator& build, Operator& probe, KeyFn build_key, KeyFn prob
 // hash_key(key(row)) % partitions.bucket_count() and write the row
 // there (partitions.write). The key function is already
 // canonicalized — equal values land in equal buckets.
-void HashJoin::partition_side(Operator& child, const KeyFn& key,
-                              Partitions& partitions) {
-    (void)child;
-    (void)key;
-    (void)partitions;
+void HashJoin::partition_side(Operator& child, const KeyFn& key, Partitions& partitions) {
+
+while (const std::optional<tuple::Tuple> row = child.next()) {
+        const std::size_t bucket_index = hash_key(key(*row)) % partitions.bucket_count();
+        partitions.write(bucket_index, *row);
+    }
 }
 
 // HashJoin::load_partition — Phase II's per-pair setup: build the
@@ -104,7 +105,21 @@ void HashJoin::partition_side(Operator& child, const KeyFn& key,
 // probe side's bucket `index`, and reset probe_row_, match_position_,
 // partition_index_, past_bucket_count_.
 void HashJoin::load_partition(std::size_t index) {
-    (void)index;
+    table_.clear();
+    probe_row_ = std::nullopt;
+    match_position_ = 0;
+    partition_index_ = index;
+    past_bucket_count_ =  index >= build_partitions_->bucket_count();
+
+    if(past_bucket_count_){
+        return;
+    }
+    build_partitions_->scan_start(index);
+    while (const std::optional<tuple::Tuple> build_row = build_partitions_->scan_next()) {
+        const JoinKey key = build_key_(*build_row);
+        table_[key].push_back(*build_row);
+    }
+    probe_partitions_->scan_start(index);
 }
 
 // HashJoin::open — start one run. This is Phase I (the Volcano
@@ -119,6 +134,26 @@ void HashJoin::load_partition(std::size_t index) {
 // sets (create()); route each side with partition_side (build first,
 // then probe); load_partition(0); set running_.
 void HashJoin::open() {
+    assert(!running_ && "HashJoin::open on an already open join");
+    assert(build_partitions_->bucket_count() > 0 && "HashJoin::open on a closed build partition");
+
+    running_ = true;
+try{
+    build_->open();
+    probe_->open();
+    build_partitions_->create();
+    probe_partitions_->create();
+
+    partition_side(*build_, build_key_, *build_partitions_);
+    partition_side(*probe_, probe_key_, *probe_partitions_);
+
+    load_partition(0);
+    
+    }catch(...){
+        close();
+        throw;
+    }
+
 }
 
 // HashJoin::next — Phase II, streamed partition pair by partition pair
