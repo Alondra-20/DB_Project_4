@@ -11,7 +11,6 @@
 
 #include "check_support.h"
 #include "schema/TableCsv.h"
-#include "schema/TableSchemaJson.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -304,10 +303,16 @@ int run_cli_checks() {
 
         // The round-trip: the written file parses back through the
         // engine's own CSV reader — header skipped by the caller, every
-        // data line a valid tuple, zero skips.
+        // data line a valid tuple, zero skips. The column shapes are the
+        // export session's declaration, built here rather than loaded
+        // from the session's live tablecatalog/ (the storage suite's
+        // idiom): a CLI session that died early must fail this check,
+        // not abort the whole suite.
         {
-            const schema::TableSchema schema =
-                schema::load_table_schema("tablecatalog/ex1.json");
+            schema::TableSchema schema("ex1");
+            schema.add_column("pid", tuple::ColumnType::Integer, 4);
+            schema.add_column("name", tuple::ColumnType::String, 10);
+            schema.add_column("score", tuple::ColumnType::Double, 8);
             std::ifstream in("data/out1.csv");
             std::string line;
             std::getline(in, line);  // the header
