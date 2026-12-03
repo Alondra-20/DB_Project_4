@@ -135,22 +135,48 @@ void HashJoin::load_partition(std::size_t index) {
 // then probe); load_partition(0); set running_.
 void HashJoin::open() {
     assert(!running_ && "HashJoin::open on an already open join");
-    assert(build_partitions_->bucket_count() > 0 && "HashJoin::open on a closed build partition");
+    assert(build_partitions_->bucket_count() > 0 &&
+           "HashJoin::open on a closed build partition");
 
-    running_ = true;
-try{
-    build_->open();
-    probe_->open();
-    build_partitions_->create();
-    probe_partitions_->create();
+    bool build_opened = false;
+    bool probe_opened = false;
 
-    partition_side(*build_, build_key_, *build_partitions_);
-    partition_side(*probe_, probe_key_, *probe_partitions_);
+    try {
+        build_->open();
+        build_opened = true;
 
-    load_partition(0);
-    
-    }catch(...){
-        close();
+        probe_->open();
+        probe_opened = true;
+
+        build_partitions_->create();
+        probe_partitions_->create();
+
+        partition_side(*build_, build_key_, *build_partitions_);
+        partition_side(*probe_, probe_key_, *probe_partitions_);
+
+        load_partition(0);
+
+        running_ = true;
+
+    } catch (...) {
+        table_.clear();
+        probe_row_ = std::nullopt;
+        match_position_ = 0;
+        partition_index_ = 0;
+        past_bucket_count_ = false;
+
+        build_partitions_->erase_all();
+        probe_partitions_->erase_all();
+
+        if (probe_opened) {
+            probe_->close();
+        }
+
+        if (build_opened) {
+            build_->close();
+        }
+
+        running_ = false;
         throw;
     }
 
@@ -179,6 +205,47 @@ try{
 // run. Honor the header's contract: assert next() is not called before
 // open().
 std::optional<tuple::Tuple> HashJoin::next() {
+    
+assert(running_ && "HashJoin::next before open");
+
+    while (!past_bucket_count_) {
+
+        if (!probe_row_) {
+            probe_row_ = probe_partitions_->scan_next();
+
+            if (!probe_row_) {
+                load_partition(partition_index_ + 1);
+                continue;
+            }
+
+            match_position_ = 0;
+        }
+
+        const JoinKey key = probe_key_(*probe_row_);
+        const auto it = table_.find(key);
+
+        if (it != table_.end()) {
+            const auto& matches = it->second;
+
+            while (match_position_ < matches.size()) {
+                const tuple::Tuple& build_row = matches[match_position_++];
+
+                tuple::Tuple combined = *probe_row_;
+
+                for (std::size_t i = 0; i < build_row.column_count(); ++i) {
+                    combined.add_column(build_row.column(i));
+                }
+
+                if (!predicate_ || predicate_(combined)) {
+                    return combined;
+                }
+            }
+        }
+
+        probe_row_ = std::nullopt;
+        match_position_ = 0;
+    }
+
     return std::nullopt;
 }
 
@@ -191,6 +258,21 @@ std::optional<tuple::Tuple> HashJoin::next() {
 // run is live: clear table_ and the cursor state, erase_all() both
 // partition sets, close both children, drop running_.
 void HashJoin::close() {
+     if (running_) {
+        table_.clear();
+        probe_row_ = std::nullopt;
+        match_position_ = 0;
+        partition_index_ = 0;
+        past_bucket_count_ = false;
+
+        build_partitions_->erase_all();
+        probe_partitions_->erase_all();
+
+        build_->close();
+        probe_->close();
+
+        running_ = false;
+    }
 }
 
 }
