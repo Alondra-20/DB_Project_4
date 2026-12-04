@@ -82,7 +82,7 @@ HashJoin::HashJoin(Operator& build, Operator& probe, KeyFn build_key, KeyFn prob
 // there (partitions.write). The key function is already
 // canonicalized — equal values land in equal buckets.
 void HashJoin::partition_side(Operator& child, const KeyFn& key, Partitions& partitions) {
-
+// El child es llevado hasta el agotamiento, y cada row es dirigida hacia su respectivo bucket
 while (const std::optional<tuple::Tuple> row = child.next()) {
         const std::size_t bucket_index = hash_key(key(*row)) % partitions.bucket_count();
         partitions.write(bucket_index, *row);
@@ -110,15 +110,18 @@ void HashJoin::load_partition(std::size_t index) {
     match_position_ = 0;
     partition_index_ = index;
     past_bucket_count_ =  index >= build_partitions_->bucket_count();
-
+     // El bucket index es pasado el último bucket: marcar la ejecucion como agotada y devolver
     if(past_bucket_count_){
         return;
     }
     build_partitions_->scan_start(index);
+
+    //camina por el bucket de build, agrupando cada row en table_ bajo build_key_(row)
     while (const std::optional<tuple::Tuple> build_row = build_partitions_->scan_next()) {
         const JoinKey key = build_key_(*build_row);
         table_[key].push_back(*build_row);
     }
+    
     probe_partitions_->scan_start(index);
 }
 
@@ -208,8 +211,10 @@ std::optional<tuple::Tuple> HashJoin::next() {
     
 assert(running_ && "HashJoin::next before open");
 
+// el cursor: recorre las coincidencias del probe actual bajo la tupla probe vigente; cuando se agoten,
+// se avanza a la siguiente tupla probe y se realiza una nueva busqueda 
     while (!past_bucket_count_) {
-
+        // cuando la tupla probe es nullopt, avanza a la siguiente tupla probe o carga el siguiente par de particiones
         if (!probe_row_) {
             probe_row_ = probe_partitions_->scan_next();
 
@@ -227,15 +232,18 @@ assert(running_ && "HashJoin::next before open");
         if (it != table_.end()) {
             const auto& matches = it->second;
 
+        // camina por las coincidencias del probe actual bajo la tupla probe vigente
+        // cuando se agoten, avanza a la siguiente tupla probe y vuelve a realizar la busqueda
             while (match_position_ < matches.size()) {
                 const tuple::Tuple& build_row = matches[match_position_++];
 
                 tuple::Tuple combined = *probe_row_;
-
+                // anade el build de las columnas despues de las de probe, luego deja que el predicado de join decida sobre la combinacion
                 for (std::size_t i = 0; i < build_row.column_count(); ++i) {
                     combined.add_column(build_row.column(i));
                 }
 
+                // devuelve la tupla combinada cuando predicate_ es nulo o se cumple
                 if (!predicate_ || predicate_(combined)) {
                     return combined;
                 }

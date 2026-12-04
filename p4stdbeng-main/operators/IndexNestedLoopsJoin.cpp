@@ -24,18 +24,22 @@ IndexNestedLoopsJoin::IndexNestedLoopsJoin(Operator& outer, heapfile::HeapFile& 
 // Honor the header's contract: assert (or refuse) an already-open join
 // and a closed inner file.
 void IndexNestedLoopsJoin::open() {
+// The header's contract: confirmar (o rechazar) una unión ya abierta y un archivo interno cerrado
     assert(!running_ && "IndexNestedLoopsJoin::open on an already open join");
     assert(inner_file_->is_open() && "IndexNestedLoopsJoin::open on a closed inner file");
 
+// El outer child se abre y se extrae su primera tupla
     outer_->open();
     running_ = true;
     outer_row_ = outer_->next();
 
-
+// The probe: una tupla del lado externo, un resultado de busqueda
+// Cuando el lado externo se agota, se descarta el estado de busqueda (matches_, position_) y se cierra la operación de union
     if(outer_row_) {
         matches_ = probe_(*outer_row_);
         position_ = 0;
     }
+// The outer side esta agotado: no hay probe, no hay cursor, no hay coincidencias
     else {
         matches_.clear();
         position_ = 0;
@@ -66,16 +70,16 @@ void IndexNestedLoopsJoin::open() {
 // next outer tuple and probe again. Return nullopt once the outer side
 // is exhausted — and keep answering nullopt afterwards.
 std::optional<tuple::Tuple> IndexNestedLoopsJoin::next() {
-    assert(running_ && "NestedLoopsJoin::next before open");
-    // The cursor: walk the inner child under the current outer tuple;
-    // when it runs dry, advance the outer tuple and restart the inner
-    // scan. A fresh inner pass per outer tuple — the lecture's cost.
+    assert(running_ && "IndexNestedLoopsJoin::next before open");
+// El cursor: recorre los identificadores de fila (row IDs) de la probe actual para la tupla externa vigente; cuando se agotan,
+// se avanza a la siguiente tupla externa y se realiza una nueva busqueda
     while (outer_row_) {
         while (position_ < matches_.size()) {
             const tuple::Tuple& inner_row = inner_file_->find(matches_[position_++]);
             if (inner_predicate_ && !inner_predicate_(inner_row)) {
                 continue;
             }
+            // Combina (primero las columnas externas, luego se añaden las internas) y devuelve el resultado cuando `predicate_` es nulo o se cumple
             tuple::Tuple combined = *outer_row_;
             for (std::size_t i = 0; i < inner_row.column_count(); ++i) {
                 combined.add_column(inner_row.column(i));
@@ -84,6 +88,7 @@ std::optional<tuple::Tuple> IndexNestedLoopsJoin::next() {
                 return combined;
             }
         }
+        // Cuando se agoten las coincidencias, extrae la siguiente tupla externa y vuelve a realizar la busqueda
         outer_row_ = outer_->next();
         if (outer_row_) {
             matches_ = probe_(*outer_row_);
